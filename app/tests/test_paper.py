@@ -57,3 +57,25 @@ def test_missing_price_is_skipped_in_plan(tmp_path):
     a.open(10_000)
     w, orders = a.plan({"A": 0.1, "B": 0.1}, {"A": 10.0})
     assert [o["ticker"] for o in orders] == ["A"]
+
+
+def test_fractional_quantities_for_crypto(tmp_path):
+    a = PaperAccount(tmp_path / "p.json", fractional=lambda t: t.endswith("USDT"))
+    a.open(10_000, Limits(max_weight=0.5, cost_bps=0))
+    a.rebalance({"BTCUSDT": 0.2, "SPY": 0.2}, {"BTCUSDT": 90_000.0, "SPY": 600.0})
+    assert a.state["positions"]["BTCUSDT"] == pytest.approx(2000 / 90_000, abs=1e-6)
+    assert a.state["positions"]["SPY"] == 3
+
+
+def test_manual_order_respects_limits(tmp_path):
+    a = PaperAccount(tmp_path / "p.json", fractional=lambda t: True)
+    a.open(10_000, Limits(max_weight=0.2, cost_bps=0))
+    prices = {"ETHUSDT": 3000.0, "EURUSD": 1.1}
+    a.order("ETHUSDT", 1500, prices)
+    assert a.state["positions"]["ETHUSDT"] == pytest.approx(0.5)
+    with pytest.raises(RiskLimitError):
+        a.order("ETHUSDT", 1000, prices)          # would be 25% of equity
+    with pytest.raises(RiskLimitError):
+        a.order("EURUSD", -500, prices)           # shorts off
+    a.order("ETHUSDT", -1500, prices)
+    assert "ETHUSDT" not in a.state["positions"]

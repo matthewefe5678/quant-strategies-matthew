@@ -57,9 +57,18 @@ def apply_limits(targets: dict, limits: Limits) -> dict:
     return w
 
 
+def _qty(x, fractional):
+    """Round a quantity toward zero: whole shares, or 6 decimals for fractional instruments (crypto, forex, indices)."""
+    if fractional:
+        return math.trunc(x * 1e6) / 1e6
+    return int(x)
+
+
 class PaperAccount:
-    def __init__(self, path=DEFAULT_PATH):
+    def __init__(self, path=DEFAULT_PATH, fractional=None):
+        """fractional: function ticker -> bool, True where fractional quantities are allowed."""
         self.path = Path(path)
+        self.fractional = fractional or (lambda t: False)
         if self.path.exists():
             self.state = json.loads(self.path.read_text(encoding="utf-8"))
         else:
@@ -146,23 +155,52 @@ class PaperAccount:
         w = apply_limits(targets, lim)
         w = {t: x for t, x in w.items() if t in prices and prices[t] and prices[t] > 0}
         eq = self.equity(prices)
-        want = {t: int(x * eq / prices[t]) for t, x in w.items()}   # whole shares, rounded toward zero
+        want = {t: _qty(x * eq / prices[t], self.fractional(t)) for t, x in w.items()}
         orders = []
         for t in sorted(set(want) | set(self.state["positions"])):
             have = self.state["positions"].get(t, 0)
-            delta = want.get(t, 0) - have
-            if delta:
+            delta = round(want.get(t, 0) - have, 6)
+            if abs(delta) > 1e-9:
                 p = self._price(t, prices)
                 orders.append({"ticker": t, "side": "BUY" if delta > 0 else "SELL", "shares": abs(delta),
                                "price": p, "notional": abs(delta) * p, "cost": abs(delta) * p * lim.cost_bps / 1e4})
         return w, orders
 
-    def rebalance(self, targets: dict, prices: dict, strategy=None, today=None):
+    def _check_loss_stop(self, prices, today):
         lim = self.limits
         loss = self.daily_loss(prices, today)
         if loss > lim.max_daily_loss:
             raise RiskLimitError(f"daily loss stop: down {loss:.2%} today, limit {lim.max_daily_loss:.2%}. "
-                                 "Rebalances are blocked until tomorrow; flatten still works.")
+                                 "New trades are blocked until tomorrow; flatten still works.")
+
+    def order(self, ticker: str, usd: float, prices: dict, today=None):
+        """A single simulated market order: buy (usd > 0) or sell (usd < 0) about `usd` worth of `ticker`.
+
+        The resulting position must stay within the limits: weight cap, gross cap, no shorts unless allowed.
+        """
+        lim = self.limits
+        self._check_loss_stop(prices, today)
+        p = self._price(ticker, prices)
+        qty = _qty(abs(usd) / p, self.fractional(ticker)) * (1 if usd > 0 else -1)
+        if qty == 0:
+            raise RiskLimitError(f"order too small: one unit of {ticker} costs {p:,.2f}")
+        eq = self.equity(prices)
+        new = self.state["positions"].get(ticker, 0) + qty
+        if new < -1e-9 and not lim.allow_short:
+            raise RiskLimitError("short positions are off (turn them on in the risk limits)")
+        if abs(new * p) > lim.max_weight * eq + 1e-6:
+            raise RiskLimitError(f"{ticker} would be {abs(new * p) / eq:.1%} of equity, above the {lim.max_weight:.0%} cap")
+        gross = sum(abs(sh * self._price(t, prices)) for t, sh in self.state["positions"].items() if t != ticker)
+        if gross + abs(new * p) > lim.max_gross * eq + 1e-6:
+            raise RiskLimitError(f"gross exposure would exceed {lim.max_gross:.0%} of equity (no leverage)")
+        o = {"ticker": ticker, "side": "BUY" if qty > 0 else "SELL", "shares": abs(qty), "price": p,
+             "notional": abs(qty) * p, "cost": abs(qty) * p * lim.cost_bps / 1e4}
+        self._execute([o], "manual order")
+        self.mark(prices, note=f"order {ticker}")
+        return o
+
+    def rebalance(self, targets: dict, prices: dict, strategy=None, today=None):
+        self._check_loss_stop(prices, today)
         w, orders = self.plan(targets, prices)
         self._execute(orders, strategy or "manual")
         self.state["strategy"] = strategy
@@ -181,8 +219,8 @@ class PaperAccount:
         for o in orders:
             sign = 1 if o["side"] == "BUY" else -1
             self.state["cash"] -= sign * o["notional"] + o["cost"]
-            n = pos.get(o["ticker"], 0) + sign * o["shares"]
-            if n:
+            n = round(pos.get(o["ticker"], 0) + sign * o["shares"], 6)
+            if abs(n) > 1e-9:
                 pos[o["ticker"]] = n
             else:
                 pos.pop(o["ticker"], None)

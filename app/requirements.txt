@@ -11,5 +11,6 @@ lxml==6.2.1
 openpyxl==3.1.5
 curl_cffi==0.17.1
 certifi==2026.11.20
+websocket-client==1.9.2
 ccxt==4.5.97
 pytest==9.2.0
