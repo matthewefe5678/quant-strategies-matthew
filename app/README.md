@@ -21,9 +21,9 @@ a banner and a desktop notification, and with *Install updates automatically* on
 downloads the new setup file, checks its SHA-256, installs it silently and reopens. Your account, settings and
 alerts are kept.
 
-**Releasing an update** (for you, the developer): set the new version in `app/version.py`, commit, then push a
-matching tag, for example `git tag v1.0.1 && git push origin v1.0.1`. The *Windows release* workflow
-(`.github/workflows/windows-release.yml`) builds the installer and publishes the release; installed apps pick it up.
+**Releasing an update** (for you, the developer): set the new version in `app/version.py` (for example
+`1.0.1`), commit and push. The *Windows release* workflow (`.github/workflows/windows-release.yml`) builds the
+installer and publishes release `v1.0.1`; installed apps pick it up.
 
 ## Run it from source
 

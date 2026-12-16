@@ -1,12 +1,14 @@
 # Builds the Crystal Desk Windows installer and publishes it as a GitHub release.
 #
-# To release an update: set the new version in app/version.py, commit, then push a matching tag:
-#   git tag v1.0.1 && git push origin v1.0.1
+# To release an update: set the new version in app/version.py, commit and push. When the version has no
+# release yet, this builds the installer and publishes release vX.Y.Z (creating the tag).
 # Installed apps find the new release and update themselves (see app/updater.py).
 name: Windows release
 
 on:
   push:
+    branches: [main, paper-trading-app]
+    paths: ["app/version.py", ".github/workflows/windows-release.yml", "desktop/**"]
     tags: ["v*.*.*"]
   workflow_dispatch:
 
@@ -67,10 +69,12 @@ jobs:
           name: CrystalDesk-Setup-${{ steps.ver.outputs.version }}
           path: build/installer/*
 
-      - name: Publish the release
-        if: github.ref_type == 'tag'
+      - name: Publish the release (once per version)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME build/installer/* --title "Crystal Desk $env:GITHUB_REF_NAME" --generate-notes
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "release $tag already exists; nothing to publish"; exit 0 }
+          gh release create $tag build/installer/* --target $env:GITHUB_SHA --title "Crystal Desk $tag" --generate-notes
