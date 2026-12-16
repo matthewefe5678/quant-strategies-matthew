@@ -1,10 +1,10 @@
 # Quant paper desk
 
-A local dashboard over this repo's strategies and data bots, with a **simulated** paper-trading account.
+A local dashboard that paper-trades this repo's strategies in a **simulated** account, plus the repo's market-signal bots.
 
 - No broker connection, no API keys, and no code that places real orders.
 - Everything the app saves lives in `app/data/` on your computer (ignored by git).
-- Backtests show what happened on past data. They do not predict future returns.
+- There is no backtesting screen: the app goes straight to today's signal and the paper account.
 
 ## Run it
 
@@ -19,21 +19,11 @@ The dashboard opens at http://localhost:8501.
 
 ## What it does
 
-**Strategies tab.** Pick one of the 14 strategies and press *Run backtest*. The strategy script runs unchanged in a
-separate process (`app/runner.py`), and the app shows:
-
-- CAGR, volatility, Sharpe and max drawdown, the equity curve against the strategy's benchmark, and the drawdown
-- a **held-out test**: metrics before and after a split date (default: the last 30% of the history is held out).
-  A strategy whose Sharpe after the split is not positive is marked KILL
-- calendar-year returns and today's target positions
-
-**Market signals tab.** Runs the 10 data bots (macro regime, VIX curve, CFTC positioning, short volume, crypto funding,
-options positioning, earnings, factor returns, 13F and insider buys) and shows their output. The two SEC bots need a
-name and email as the SEC user agent, which the SEC requires from every automated client.
-
-**Paper portfolio tab.** Open a simulated account with any starting capital, pick a paper-tradable strategy
-(one that outputs portfolio weights: AQR TSMOM, century trend, momentum rank, betting against beta, currency carry,
-All Weather, fractional Kelly), preview the orders, and execute a simulated rebalance at the latest close.
+**Paper portfolio tab.** Open a simulated account with any starting capital and pick a strategy that outputs
+portfolio weights (AQR TSMOM, century trend, momentum rank, betting against beta, currency carry, All Weather,
+fractional Kelly). Press *Get today's signal* to compute its target weights, preview the orders, and execute a
+simulated rebalance at the latest close. The strategy scripts still read their price history internally to
+build today's weights, but the app shows no past performance.
 
 Risk limits (sidebar), checked on every rebalance:
 
@@ -47,14 +37,17 @@ Risk limits (sidebar), checked on every rebalance:
 
 *Flatten everything* closes all positions and always works, even when the loss stop is on.
 
+**Market signals tab.** Runs the 10 data bots (macro regime, VIX curve, CFTC positioning, short volume, crypto funding,
+options positioning, earnings, factor returns, 13F and insider buys) and shows their output. The two SEC bots need a
+name and email as the SEC user agent, which the SEC requires from every automated client.
+
 ## Files
 
 | file | what it is |
 |---|---|
 | `dashboard.py` | the Streamlit app |
-| `runner.py` | runs one strategy and saves its return series and positions to `app/data/runs/<slug>/` |
+| `runner.py` | runs one strategy and saves today's target positions to `app/data/runs/<slug>/` |
 | `paper.py` | the simulated account and risk limits (state in `app/data/paper/portfolio.json`) |
-| `analytics.py` | metrics, drawdown, yearly returns, held-out test |
 | `prices.py` | latest closes through the repo's cached yfinance loader |
 | `catalog.py` | the list of strategies and bots |
 | `tests/` | `python -m pytest app/tests` runs offline on synthetic prices |

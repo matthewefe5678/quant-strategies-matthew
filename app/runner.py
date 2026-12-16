@@ -1,12 +1,11 @@
-"""Run one strategy of this repo and save what it computed, for the dashboard.
+"""Compute today's target positions of one strategy of this repo, for the paper portfolio.
 
-    python app/runner.py aqr-tsmom [--start 2010-01-01] [--cost-bps 5]
+    python app/runner.py aqr-tsmom
 
-The strategy runs unchanged. Before it starts, the runner wraps two functions of strategies/_lib/bt.py:
-`show` (which receives every daily return series the strategy prints) and `save_positions` (which receives
-today's target positions). Their arguments are written to app/data/runs/<slug>/:
+The strategy script runs unchanged (it still walks its price history internally to build today's weights).
+Before it starts, the runner wraps `save_positions` of strategies/_lib/bt.py, which receives today's target
+positions, and writes to app/data/runs/<slug>/:
 
-    returns.csv     one column per return series (the first one is the strategy itself)
     positions.csv   today's target positions as the strategy wrote them
     meta.json       slug, arguments, start and end time, exit status
     output.txt      everything the strategy printed
@@ -48,27 +47,19 @@ class _Tee(io.TextIOBase):
 
 def run(slug, extra_args=(), out_dir=None):
     """Run a strategy in this process and save its results. Returns the meta dict."""
-    import pandas as pd
     from _lib import bt
 
     strat = BY_SLUG[slug]
     out = Path(out_dir) if out_dir else RUNS / slug
     out.mkdir(parents=True, exist_ok=True)
-    captured = {"series": {}, "positions": None}
-
-    orig_show, orig_save = bt.show, bt.save_positions
-
-    def show(results, notes=None):
-        for name, val in results.items():
-            if name not in captured["series"]:
-                captured["series"][name] = pd.Series(val[0]).astype(float)
-        return orig_show(results, notes)
+    captured = {"positions": None}
+    orig_save = bt.save_positions
 
     def save_positions(s, df):
         captured["positions"] = df.copy()
         return orig_save(s, df)
 
-    bt.show, bt.save_positions = show, save_positions
+    bt.save_positions = save_positions
     meta = {"slug": slug, "args": list(extra_args), "started": dt.datetime.now().isoformat(timespec="seconds")}
     buf = io.StringIO()
     old_argv = sys.argv
@@ -84,18 +75,13 @@ def run(slug, extra_args=(), out_dir=None):
         buf.write("\n" + traceback.format_exc())
     finally:
         sys.argv = old_argv
-        bt.show, bt.save_positions = orig_show, orig_save
+        bt.save_positions = orig_save
 
-    if captured["series"]:
-        pd.DataFrame(captured["series"]).sort_index().to_csv(out / "returns.csv", index_label="date")
-    elif (out / "returns.csv").exists():
-        (out / "returns.csv").unlink()
     if captured["positions"] is not None:
         captured["positions"].to_csv(out / "positions.csv", index_label="name")
     elif (out / "positions.csv").exists():
         (out / "positions.csv").unlink()
     meta["finished"] = dt.datetime.now().isoformat(timespec="seconds")
-    meta["series"] = list(captured["series"])
     (out / "output.txt").write_text(buf.getvalue(), encoding="utf-8")
     (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     return meta
@@ -104,15 +90,8 @@ def run(slug, extra_args=(), out_dir=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("slug", choices=sorted(BY_SLUG))
-    p.add_argument("--start", help="backtest start date, YYYY-MM-DD")
-    p.add_argument("--cost-bps", type=float, help="trading cost in basis points")
     a = p.parse_args()
-    extra = []
-    if a.start:
-        extra += ["--start", a.start]
-    if a.cost_bps is not None:
-        extra += ["--cost-bps", f"{a.cost_bps:g}"]
-    meta = run(a.slug, extra)
+    meta = run(a.slug)
     print(f"\n[runner] {a.slug}: {meta['status']}")
     return 0 if meta["status"] == "ok" else 1
 
