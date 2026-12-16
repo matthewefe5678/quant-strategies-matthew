@@ -7,7 +7,25 @@ indices, forex) with TradingView charts, the repo's strategies as signals, and t
 - Everything the app saves lives in `app/data/` on your computer (ignored by git).
 - There is no backtesting screen.
 
-## Run it
+## Windows desktop app
+
+Download `CrystalDesk-Setup-X.Y.Z.exe` from the [releases](../../releases) and run it. It installs for your
+user only (no administrator rights) into `%LOCALAPPDATA%\Programs\Crystal Desk`, with its own Python, and adds
+a Start menu and desktop shortcut. The app opens in its own window.
+
+The installer is not code-signed, so Windows SmartScreen may say "Windows protected your PC" the first time:
+choose *More info*, then *Run anyway*.
+
+**Updates.** The app checks the releases when it starts and every 3 hours. When a newer version is out it shows
+a banner and a desktop notification, and with *Install updates automatically* on (Settings, on by default) it
+downloads the new setup file, checks its SHA-256, installs it silently and reopens. Your account, settings and
+alerts are kept.
+
+**Releasing an update** (for you, the developer): set the new version in `app/version.py`, commit, then push a
+matching tag, for example `git tag v1.0.1 && git push origin v1.0.1`. The *Windows release* workflow
+(`.github/workflows/windows-release.yml`) builds the installer and publishes the release; installed apps pick it up.
+
+## Run it from source
 
 ```bash
 python -m venv .venv
@@ -23,12 +41,22 @@ that prices are cached for an hour on disk.
 
 **Markets.** Every pair, grouped by category, with its last price and 24-hour change. Pick a row to open its chart:
 
-- *TradingView*: TradingView's Advanced Chart widget (Bybit perpetual for crypto, FX feed for forex), with
-  TradingView's own drawing tools and indicators. It loads in your browser from tradingview.com.
-- *Lightweight (desk data)*: TradingView's Lightweight Charts drawn with the app's own daily candles and a
-  20-day average. Deriv synthetic indices always use this view.
+- *Signals chart* (default): TradingView's Lightweight Charts drawn with the app's own candles, a 20-period
+  average and the signal markers. Deriv synthetic indices always use this view.
+- *TradingView Advanced*: TradingView's Advanced Chart widget (Bybit perpetual for crypto, FX feed for forex),
+  with TradingView's own drawing tools and indicators. It loads from tradingview.com.
 
 Under the chart, *Quick trade* buys or sells a dollar amount of the pair in the simulated account.
+
+Timeframes: weekly, daily, 4 hours, 1 hour, 5 minutes and 1 minute. The chart and prices reload every
+10 minutes by default (Settings). The *Signals chart* marks every buy and sell signal with its time; the arrows
+in its corner jump between them (⏮ oldest, ◀ older, ▶ newer, ⏭ newest, or the keyboard arrows), and the selected
+signal shows its entry, stop loss and target.
+
+**Signals.** Every buy and sell signal across the pairs you pick, for a timeframe and time window: time, pair,
+side, entry, target, stop loss and whether it is still active. Entry is the close of the signal candle, the stop
+loss 2 ATR(14) away (the Turtle 2N stop) and the target 3 ATR away; both multiples are in Settings. Signals the
+alert watcher detected are listed too, with the time it found them.
 
 **Portfolio.** Open a simulated account, pick a signal to follow, press *Get today's signal*, preview the orders
 and execute a simulated rebalance. Signals:
@@ -38,11 +66,18 @@ and execute a simulated rebalance. Signals:
 - *Trend* on any pair category, or on all pairs: the repo's century-trend idea (average sign of the 1-, 3- and
   12-month returns, sized by volatility), computed on the pairs' daily candles
 
-**Signals.** Runs the repo's 10 data bots (macro regime, VIX curve, CFTC positioning, short volume, crypto
+**Alerts.** Pick the signals to watch and how often to check. An alert fires when one opens, flips or exits a
+position, with its entry, stop loss and target. Alerts show in the tab, as pop-ups and as browser
+notifications while the app is open, and as desktop notifications from the background watcher, which keeps
+checking with the app closed until you stop it (`python app/alerts.py watch` does the same from a terminal).
+
+**Market data.** Runs the repo's 10 data bots (macro regime, VIX curve, CFTC positioning, short volume, crypto
 funding, options positioning, earnings, factor returns, 13F, insider buys). The two SEC bots need your name and
 email as the SEC user agent, which the SEC requires from every automated client.
 
-**Risk.** Limits checked on every simulated trade and rebalance:
+**Settings.** Chart refresh interval (10 minutes by default), default timeframe and chart, stop loss and target
+distances, the Signals tab's default window, the Deriv app id, automatic updates, and the risk limits, checked
+on every simulated trade and rebalance:
 
 | limit | default |
 |---|---|
@@ -82,13 +117,17 @@ Notes:
 | file | what it is |
 |---|---|
 | `dashboard.py` | the Streamlit app and its theme |
-| `markets.py` | the 106 pairs and their price feeds, with a one-hour cache |
+| `markets.py` | the 106 pairs, their price feeds and timeframes, with a short cache |
 | `charts.py` | the TradingView widget and the Lightweight Charts view |
-| `market_signal.py` | the trend signal for the pairs |
+| `market_signal.py` | the trend signal for the pairs, its history, and entry, stop and target levels |
 | `runner.py` | computes today's target positions of one repo strategy |
 | `paper.py` | the simulated account and the risk limits (state in `app/data/paper/portfolio.json`) |
 | `prices.py` | latest prices for anything the account holds |
 | `catalog.py` | the repo's strategies and bots |
+| `alerts.py` | signal change detection, the background watcher and desktop notifications |
+| `settings.py` | your preferences (`app/data/settings.json`) |
+| `updater.py`, `version.py` | update checks and installs for the desktop app |
+| `../desktop/` | the desktop launcher, the Inno Setup script and the icon |
 | `static/lightweight-charts/` | TradingView Lightweight Charts 5.4.0 (Apache-2.0), from the official npm package, checksum verified |
 | `tests/` | `python -m pytest app/tests` runs offline |
 

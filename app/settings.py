@@ -12,6 +12,7 @@ DEFAULTS = {
     "target_atr": 3.0,              # target distance, in ATR(14)
     "signals_window_days": 30,      # default window of the Signals tab
     "deriv_app_id": "1089",         # Deriv's public app id; use your own if you register one
+    "auto_update": True,            # desktop app: install a newer release as soon as it is found
 }
 
 

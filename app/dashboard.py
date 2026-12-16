@@ -24,6 +24,7 @@ import market_signal  # noqa: E402
 import markets  # noqa: E402
 import prices as px_mod  # noqa: E402
 import settings  # noqa: E402
+import updater  # noqa: E402
 from catalog import BOTS, STRATEGIES  # noqa: E402
 from paper import Limits, PaperAccount, RiskLimitError  # noqa: E402
 
@@ -184,6 +185,38 @@ def chip(x, label=""):
         return f'<span class="chip muted">{label} —</span>'
     return f'<span class="chip {"up" if x >= 0 else "down"}">{label} {x:+.2%}</span>'
 
+
+# ---------------------------------------------------------------- updates (desktop app)
+
+def update_banner():
+    info = updater.latest()
+    if not info or not info["newer"]:
+        return
+    if not st.session_state.get(f"notified_{info['tag']}"):
+        st.session_state[f"notified_{info['tag']}"] = True
+        alerts.desktop_notify("Update available", f"Version {info['version']} is out (you have {updater.__version__}).")
+    desktop = updater.is_desktop_install()
+    if desktop and CFG["auto_update"] and not st.session_state.get("auto_update_started"):
+        st.session_state["auto_update_started"] = True
+        try:
+            st.info(updater.install(info), icon="◆")
+            return
+        except Exception as e:
+            st.warning(f"Automatic update failed: {e}")
+    with st.container(border=True):
+        a, b = st.columns([5, 1], vertical_alignment="center")
+        a.markdown(f"**◆ Version {info['version']} is available** · you have {updater.__version__}")
+        if desktop:
+            if b.button("Update now", type="primary", width="stretch"):
+                try:
+                    st.info(updater.install(info))
+                except Exception as e:
+                    st.error(str(e))
+        else:
+            b.caption("Run `git pull` to update this copy.")
+
+
+update_banner()
 
 # ---------------------------------------------------------------- alert poller: toasts + browser notifications
 
@@ -651,4 +684,18 @@ with tab_risk:
                 if newl != lim:
                     acct.set_limits(newl)
                     st.toast("Limits saved")
-        st.caption(f"Version {__import__('version').__version__}")
+        with st.container(border=True):
+            st.subheader("Updates")
+            st.caption(f"Version {updater.__version__} · updates come from the releases of {updater.REPO}")
+            auto = st.toggle("Install updates automatically", CFG["auto_update"])
+            if auto != CFG["auto_update"]:
+                settings.save({"auto_update": auto})
+                st.rerun()
+            if st.button("Check for updates"):
+                info = updater.latest(force=True)
+                if info is None:
+                    st.info("No release found yet, or GitHub could not be reached.")
+                elif info["newer"]:
+                    st.success(f"Version {info['version']} is available. Use the banner at the top to install it.")
+                else:
+                    st.success("You have the latest version.")
