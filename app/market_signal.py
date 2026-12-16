@@ -76,18 +76,27 @@ def run(category, target_vol=0.40):
 # ---------------------------------------------------------------- signal history, for the chart and the Signals tab
 
 ATR_DAYS = 14
-STOP_ATR = 2.0      # the Turtle 2N stop from strategies/turtle-trading
-TARGET_ATR = 3.0    # target 1.5 times the stop distance
+# stop loss and target distances in ATR are set in the Settings tab (defaults: 2 ATR, the Turtle 2N stop
+# from strategies/turtle-trading, and a 3 ATR target)
 
 
-def directions(close: pd.Series) -> pd.Series:
-    """Daily trend direction (+1 long, -1 short, 0 flat) with the same rule as `weights`, on every day.
+LOOKBACK_BARS = (20, 60, 240)     # intraday charts: fast, medium and slow look-backs counted in candles
 
-    NaN until the series has 3 months of history; the 12-month look-back joins once it has 12 months.
+
+def directions(close: pd.Series, tf="1D") -> pd.Series:
+    """Trend direction (+1 long, -1 short, 0 flat) on every candle, with the same rule as `weights`.
+
+    Daily and weekly candles use the 1-, 3- and 12-month look-backs; intraday candles use 20, 60 and 240
+    candles instead. NaN until the medium look-back is covered; the slow one joins once it is covered.
     """
     close = close.dropna().sort_index()
     if close.empty:
         return pd.Series(dtype=float)
+    if tf not in ("1D", "1W"):
+        signs = [np.sign(close / close.shift(n) - 1.0) for n in LOOKBACK_BARS]   # NaN until n candles exist
+        sig = pd.concat(signs, axis=1).mean(axis=1)
+        sig[close.index < close.index[min(LOOKBACK_BARS[1], len(close) - 1)]] = np.nan
+        return np.sign(sig)
     idx, first = close.index, close.index[0]
     signs = []
     for m in LOOKBACKS:
@@ -106,21 +115,23 @@ def atr(df: pd.DataFrame, n=ATR_DAYS) -> pd.Series:
 
 
 def levels(entry: float, atr_value: float, side: str):
-    """(stop, target) for a BUY or SELL entered at `entry`."""
+    """(stop, target) for a BUY or SELL entered at `entry`. The ATR multiples come from the Settings tab."""
+    import settings
+    cfg = settings.load()
     s = 1 if side == "BUY" else -1
     if not atr_value or atr_value != atr_value:
         return None, None
-    return entry - s * STOP_ATR * atr_value, entry + s * TARGET_ATR * atr_value
+    return entry - s * float(cfg["stop_atr"]) * atr_value, entry + s * float(cfg["target_atr"]) * atr_value
 
 
-def events(df: pd.DataFrame) -> list:
+def events(df: pd.DataFrame, tf="1D") -> list:
     """Every change of direction in a daily OHLC frame: BUY (to long), SELL (to short), EXIT (to flat).
 
-    Entry is the close of the signal day; stop and target come from the ATR of that day.
+    Entry is the close of the signal candle; stop and target come from the ATR at that candle.
     """
     if df is None or df.empty:
         return []
-    d = directions(df["close"]).dropna()
+    d = directions(df["close"], tf).dropna()
     a = atr(df)
     out, prev = [], None
     for t, x in d.items():

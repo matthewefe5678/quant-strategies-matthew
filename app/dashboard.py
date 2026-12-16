@@ -23,6 +23,7 @@ import charts  # noqa: E402
 import market_signal  # noqa: E402
 import markets  # noqa: E402
 import prices as px_mod  # noqa: E402
+import settings  # noqa: E402
 from catalog import BOTS, STRATEGIES  # noqa: E402
 from paper import Limits, PaperAccount, RiskLimitError  # noqa: E402
 
@@ -30,6 +31,8 @@ RUNS = APP / "data" / "runs"
 BOT_OUT = APP / "data" / "bots"
 TIMEOUT = 900
 C = charts.CRYSTAL
+CFG = settings.load()
+TF_KEYS = list(markets.TF_LABELS)          # 1W 1D 4h 1h 5m 1m
 
 st.set_page_config(page_title="Crystal Desk", page_icon="◆", layout="wide", initial_sidebar_state="collapsed")
 
@@ -130,16 +133,19 @@ def overview(category):
     return markets.overview(category)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def ohlc(inst_id):
-    got, err = markets.ohlc([inst_id])
+@st.cache_data(ttl=40, show_spinner=False)
+def ohlc(inst_id, tf="1D"):
+    got, err = markets.ohlc([inst_id], tf)
     return got.get(inst_id), err.get(inst_id)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def pair_signals(inst_id):
-    df, _ = ohlc(inst_id)
-    return market_signal.events(df) if df is not None else []
+@st.cache_data(ttl=40, show_spinner=False)
+def pair_signals(inst_id, tf="1D", levels_key=None):
+    df, _ = ohlc(inst_id, tf)
+    return market_signal.events(df, tf) if df is not None else []
+
+
+LEVELS_KEY = (CFG["stop_atr"], CFG["target_atr"])
 
 
 def account():
@@ -206,7 +212,7 @@ alert_poller()
 _today = __import__("datetime").date.today().isoformat()
 _n_today = sum(1 for e in alerts.read_alerts() if e["time"][:10] == _today and e["event"] != "ERROR")
 tab_mk, tab_sg, tab_pf, tab_al, tab_sig, tab_risk = st.tabs(
-    ["◆  Markets", "Signals", "Portfolio", f"Alerts{f'  ·  {_n_today}' if _n_today else ''}", "Market data", "Risk"])
+    ["◆  Markets", "Signals", "Portfolio", f"Alerts{f'  ·  {_n_today}' if _n_today else ''}", "Market data", "Settings"])
 
 # ---------------------------------------------------------------- Markets: all pairs by category + TradingView chart
 
@@ -244,31 +250,43 @@ with tab_mk:
                             st.rerun()
 
     with right:
-        inst = markets.BY_ID[st.session_state["pair"]]
-        ov, _ = overview(inst.category)
-        row = ov.set_index("id").loc[inst.id] if inst.id in set(ov["id"]) else None
-        st.markdown(
-            f'<div class="pairhead"><span class="sym">{inst.label}</span>'
-            f'<span class="px">{fmt_px(None if row is None else row["last"])}</span>'
-            f'{chip(None if row is None else row["1d"], "24h")}{chip(None if row is None else row["7d"], "7d")}'
-            f'{chip(None if row is None else row["30d"], "30d")}'
-            f'<span class="muted">{inst.category} · {"Deriv" if inst.source == "deriv" else "Yahoo Finance" if inst.source == "yahoo" else "USDT perpetual"}</span></div>',
-            unsafe_allow_html=True)
-
-        tv = charts.tv_symbol(inst)
-        modes = (["Signals chart", "TradingView Advanced"] if tv else ["Signals chart"])
-        mode = st.segmented_control("Chart", modes, default=modes[0], label_visibility="collapsed")
-        with st.container(border=True):
-            if mode == "TradingView Advanced" and tv:
-                st.iframe(charts.tradingview_widget(tv, height=540), height=548)
-            else:
-                df, err = ohlc(inst.id)
-                if df is None or df.empty:
-                    st.warning(f"No candles for {inst.label}: {err or 'unknown error'}")
+        @st.fragment(run_every=f"{int(CFG['refresh_minutes']) * 60}s")
+        def chart_panel():
+            inst = markets.BY_ID[st.session_state["pair"]]
+            ov, _ = overview(inst.category)
+            row = ov.set_index("id").loc[inst.id] if inst.id in set(ov["id"]) else None
+            st.markdown(
+                f'<div class="pairhead"><span class="sym">{inst.label}</span>'
+                f'<span class="px">{fmt_px(None if row is None else row["last"])}</span>'
+                f'{chip(None if row is None else row["1d"], "24h")}{chip(None if row is None else row["7d"], "7d")}'
+                f'{chip(None if row is None else row["30d"], "30d")}'
+                f'<span class="muted">{inst.category} · {"Deriv" if inst.source == "deriv" else "Yahoo Finance" if inst.source == "yahoo" else "USDT perpetual"}'
+                f' · refreshes every {int(CFG["refresh_minutes"])} min</span></div>',
+                unsafe_allow_html=True)
+            tv = charts.tv_symbol(inst)
+            c1, c2 = st.columns([1.2, 2])
+            modes = (["Signals chart", "TradingView Advanced"] if tv else ["Signals chart"])
+            mode = c1.segmented_control("Chart", modes, default=CFG["chart"] if CFG["chart"] in modes else modes[0],
+                                        label_visibility="collapsed", key="chart_mode")
+            tf = c2.segmented_control("Timeframe", TF_KEYS, default=CFG["timeframe"], key="chart_tf",
+                                      format_func=lambda k: {"1W": "W", "1D": "D"}.get(k, k),
+                                      label_visibility="collapsed") or CFG["timeframe"]
+            with st.container(border=True):
+                if mode == "TradingView Advanced" and tv:
+                    st.iframe(charts.tradingview_widget(tv, height=540, interval=charts.TV_INTERVAL[tf]), height=548)
                 else:
-                    st.iframe(charts.lightweight_chart(df, 540, inst.label, pair_signals(inst.id)), height=548)
-                    st.caption("Trend signal markers with their dates. Arrows: ⏮ oldest, ◀ older, ▶ newer, ⏭ newest "
-                               "(or the keyboard arrows). The selected signal shows its entry, stop loss and target.")
+                    df, err = ohlc(inst.id, tf)
+                    if df is None or df.empty:
+                        st.warning(f"No {markets.TF_LABELS[tf].lower()} candles for {inst.label}: {err or 'unknown error'}")
+                    else:
+                        st.iframe(charts.lightweight_chart(df, 540, inst.label, pair_signals(inst.id, tf, LEVELS_KEY), tf),
+                                  height=548)
+                        st.caption("Trend signal markers with their times. Arrows: ⏮ oldest, ◀ older, ▶ newer, ⏭ newest "
+                                   "(or the keyboard arrows). The selected signal shows its entry, stop loss and target.")
+            return row
+
+        row = chart_panel()
+        inst = markets.BY_ID[st.session_state["pair"]]
 
         with st.container(border=True):
             acct = account()
@@ -296,26 +314,33 @@ with tab_mk:
 # ---------------------------------------------------------------- Signals: every buy and sell signal with its levels
 
 with tab_sg:
-    f1, f2, f3 = st.columns([3, 1.2, 1.2])
+    f1, f0, f2, f3 = st.columns([3, 1, 1.1, 1.1])
     cats = f1.multiselect("Categories", list(markets.CATEGORIES), default=list(markets.CATEGORIES)[:7])
-    days = f2.selectbox("Window", [1, 3, 7, 30, 90, 365], index=3, format_func=lambda d: f"last {d} day{'s' if d > 1 else ''}")
+    sig_tf = f0.selectbox("Timeframe", TF_KEYS, index=TF_KEYS.index(CFG["timeframe"]),
+                          format_func=lambda k: markets.TF_LABELS[k])
+    windows = [1, 3, 7, 30, 90, 365]
+    days = f2.selectbox("Window", windows, index=windows.index(CFG["signals_window_days"])
+                        if CFG["signals_window_days"] in windows else 3,
+                        format_func=lambda d: f"last {d} day{'s' if d > 1 else ''}")
     sides = f3.multiselect("Side", ["BUY", "SELL"], default=["BUY", "SELL"])
-    st.caption(f"Trend signals on daily candles. Entry is the close of the signal day; stop loss is "
-               f"{market_signal.STOP_ATR:g}× ATR({market_signal.ATR_DAYS}) away (the Turtle 2N stop) and the target "
-               f"{market_signal.TARGET_ATR:g}× ATR. Live rows were detected by the alert watcher at the time shown.")
+    st.caption(f"Trend signals on {markets.TF_LABELS[sig_tf].lower()} candles. Entry is the close of the signal candle; "
+               f"stop loss is {CFG['stop_atr']:g}× ATR({market_signal.ATR_DAYS}) away and the target "
+               f"{CFG['target_atr']:g}× ATR (change them in Settings). Live rows were detected by the alert watcher "
+               "at the time shown. Times are UTC.")
     rows = []
     since = pd.Timestamp.today().normalize() - pd.Timedelta(days=days)
     with st.spinner("Scanning the pairs…"):
         for cat in cats:
             for inst in markets.CATEGORIES[cat]:
-                evs = pair_signals(inst.id)
+                evs = pair_signals(inst.id, sig_tf, LEVELS_KEY)
                 trade = [e for e in evs if e["side"] in ("BUY", "SELL")]
                 last_any = evs[-1] if evs else None
                 for e in trade:
                     if e["time"] < since or e["side"] not in sides:
                         continue
                     active = e is trade[-1] and last_any is e
-                    rows.append({"Time": e["time"].strftime("%Y-%m-%d") + " (close)", "Pair": inst.label,
+                    rows.append({"Time": e["time"].strftime("%Y-%m-%d" if sig_tf in ("1D", "1W") else "%Y-%m-%d %H:%M"),
+                                 "Pair": inst.label,
                                  "Category": cat, "Signal": e["side"], "Entry": e["entry"],
                                  "Target": e["target"], "Stop loss": e["stop"],
                                  "Status": "active" if active else "closed", "Source": "chart", "_id": inst.id,
@@ -567,25 +592,63 @@ with tab_sig:
             if f.exists():
                 st.code(f.read_text(encoding="utf-8"))
 
-# ---------------------------------------------------------------- Risk limits
+# ---------------------------------------------------------------- Settings
 
 with tab_risk:
-    acct = account()
-    if not acct.exists:
-        st.info("Open a simulated account on the Portfolio tab first.")
-    else:
-        lim = acct.limits
+    left, right = st.columns(2, gap="medium")
+    with left:
+        with st.container(border=True):
+            st.subheader("Chart")
+            refresh_opts = [1, 2, 5, 10, 15, 30, 60]
+            new = {
+                "refresh_minutes": st.select_slider("Refresh the chart and prices every", refresh_opts,
+                                                    value=CFG["refresh_minutes"] if CFG["refresh_minutes"] in refresh_opts else 10,
+                                                    format_func=lambda m: f"{m} min"),
+                "timeframe": st.selectbox("Default timeframe", TF_KEYS, index=TF_KEYS.index(CFG["timeframe"]),
+                                          format_func=lambda k: markets.TF_LABELS[k]),
+                "chart": st.radio("Default chart", ["Signals chart", "TradingView Advanced"], horizontal=True,
+                                  index=0 if CFG["chart"] == "Signals chart" else 1),
+            }
+        with st.container(border=True):
+            st.subheader("Signals")
+            a, b = st.columns(2)
+            new["stop_atr"] = a.number_input("Stop loss distance (× ATR 14)", 0.5, 10.0, float(CFG["stop_atr"]), 0.25)
+            new["target_atr"] = b.number_input("Target distance (× ATR 14)", 0.5, 20.0, float(CFG["target_atr"]), 0.25)
+            windows = [1, 3, 7, 30, 90, 365]
+            new["signals_window_days"] = st.selectbox("Signals tab default window", windows,
+                                                      index=windows.index(CFG["signals_window_days"])
+                                                      if CFG["signals_window_days"] in windows else 3,
+                                                      format_func=lambda d: f"last {d} day{'s' if d > 1 else ''}")
+        with st.container(border=True):
+            st.subheader("Data")
+            new["deriv_app_id"] = st.text_input("Deriv app id", str(CFG["deriv_app_id"]),
+                                                help="1089 is Deriv's public id. Register your own at api.deriv.com if you prefer.")
+        changed = {k: v for k, v in new.items() if CFG.get(k) != v}
+        if changed:
+            settings.save(changed)
+            st.toast("Settings saved")
+            st.rerun()
+        if st.button("Reset to defaults"):
+            settings.save(settings.DEFAULTS)
+            st.rerun()
+
+    with right:
+        acct = account()
         with st.container(border=True):
             st.subheader("Risk limits")
-            st.caption("Checked on every simulated trade and rebalance.")
-            a, b = st.columns(2)
-            new = Limits(
-                max_gross=a.slider("Max gross exposure (1.0 = no leverage)", 0.1, 1.0, lim.max_gross, 0.05),
-                max_weight=a.slider("Max weight per position", 0.01, 0.5, lim.max_weight, 0.01),
-                allow_short=a.toggle("Allow short positions", lim.allow_short),
-                max_daily_loss=b.slider("Daily loss stop", 0.005, 0.10, lim.max_daily_loss, 0.005, format="%.3f"),
-                cost_bps=b.number_input("Simulated cost (bps per side)", 0.0, 100.0, lim.cost_bps, 0.5),
-            )
-            if new != lim:
-                acct.set_limits(new)
-                st.toast("Limits saved")
+            if not acct.exists:
+                st.info("Open a simulated account on the Portfolio tab first.")
+            else:
+                lim = acct.limits
+                st.caption("Checked on every simulated trade and rebalance.")
+                newl = Limits(
+                    max_gross=st.slider("Max gross exposure (1.0 = no leverage)", 0.1, 1.0, lim.max_gross, 0.05),
+                    max_weight=st.slider("Max weight per position", 0.01, 0.5, lim.max_weight, 0.01),
+                    allow_short=st.toggle("Allow short positions", lim.allow_short),
+                    max_daily_loss=st.slider("Daily loss stop", 0.005, 0.10, lim.max_daily_loss, 0.005, format="%.3f"),
+                    cost_bps=st.number_input("Simulated cost (bps per side)", 0.0, 100.0, lim.cost_bps, 0.5),
+                )
+                if newl != lim:
+                    acct.set_limits(newl)
+                    st.toast("Limits saved")
+        st.caption(f"Version {__import__('version').__version__}")

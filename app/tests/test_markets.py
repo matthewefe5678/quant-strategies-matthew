@@ -26,11 +26,11 @@ def test_crypto_falls_back_to_next_feed(monkeypatch, tmp_path):
     monkeypatch.setattr(markets, "CACHE", tmp_path)
     calls = []
 
-    def blocked(sym):
+    def blocked(sym, tf="1D"):
         calls.append("bybit")
         raise RuntimeError("403 blocked")
 
-    def ok(sym):
+    def ok(sym, tf="1D"):
         calls.append("binance")
         return markets._series(_rows())
     monkeypatch.setattr(markets, "CRYPTO_FEEDS", [("bybit", blocked), ("binance", ok)])
@@ -46,7 +46,7 @@ def test_crypto_falls_back_to_next_feed(monkeypatch, tmp_path):
 def test_bitget_scales_1000_contracts(monkeypatch):
     seen = []
 
-    def one(symbol, scale):
+    def one(symbol, scale, tf="1D"):
         seen.append((symbol, scale))
         if symbol.startswith("1000"):
             raise RuntimeError("symbol not found")
@@ -59,8 +59,8 @@ def test_bitget_scales_1000_contracts(monkeypatch):
 
 def test_failures_are_reported_not_raised(monkeypatch, tmp_path):
     monkeypatch.setattr(markets, "CACHE", tmp_path)
-    monkeypatch.setattr(markets, "CRYPTO_FEEDS", [("x", lambda s: (_ for _ in ()).throw(RuntimeError("down")))])
-    monkeypatch.setattr(markets, "_deriv_histories", lambda insts: (_ for _ in ()).throw(RuntimeError("no ws")))
+    monkeypatch.setattr(markets, "CRYPTO_FEEDS", [("x", lambda s, tf="1D": (_ for _ in ()).throw(RuntimeError("down")))])
+    monkeypatch.setattr(markets, "_deriv_histories", lambda insts, tf="1D": (_ for _ in ()).throw(RuntimeError("no ws")))
     df, err = markets.histories(["BTCUSDT", "BOOM1000"])
     assert df.empty and set(err) == {"BTCUSDT", "BOOM1000"}
 
