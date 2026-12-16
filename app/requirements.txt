@@ -1,0 +1,15 @@
+# Pinned versions the app was tested with (Python 3.11+). Install into a virtual environment:
+#   python -m venv .venv && .venv/bin/pip install -r app/requirements.txt
+streamlit==1.68.0
+plotly==7.2.0
+pandas==3.1.2
+numpy==2.5.5
+scipy==1.18.1
+yfinance==1.8.0
+requests==2.34.2
+lxml==6.2.1
+openpyxl==3.1.5
+curl_cffi==0.17.1
+certifi==2026.11.20
+ccxt==4.5.97
+pytest==9.2.0
