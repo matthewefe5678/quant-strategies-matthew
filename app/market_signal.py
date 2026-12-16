@@ -71,3 +71,75 @@ def run(category, target_vol=0.40):
     (out / "output.txt").write_text("\n".join(f"{k}: {v}" for k, v in errors.items()) or "all prices loaded",
                                     encoding="utf-8")
     return meta
+
+
+# ---------------------------------------------------------------- signal history, for the chart and the Signals tab
+
+ATR_DAYS = 14
+STOP_ATR = 2.0      # the Turtle 2N stop from strategies/turtle-trading
+TARGET_ATR = 3.0    # target 1.5 times the stop distance
+
+
+def directions(close: pd.Series) -> pd.Series:
+    """Daily trend direction (+1 long, -1 short, 0 flat) with the same rule as `weights`, on every day.
+
+    NaN until the series has 3 months of history; the 12-month look-back joins once it has 12 months.
+    """
+    close = close.dropna().sort_index()
+    if close.empty:
+        return pd.Series(dtype=float)
+    idx, first = close.index, close.index[0]
+    signs = []
+    for m in LOOKBACKS:
+        past = close.reindex(idx - pd.DateOffset(months=m), method="pad").values
+        r = pd.Series(close.values / past - 1.0, index=idx)
+        signs.append(np.sign(r).where(idx >= first + pd.DateOffset(months=m)))
+    sig = pd.concat(signs, axis=1).mean(axis=1)
+    sig = sig.where(idx >= first + pd.DateOffset(months=3))
+    return np.sign(sig)
+
+
+def atr(df: pd.DataFrame, n=ATR_DAYS) -> pd.Series:
+    prev = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(axis=1)
+    return tr.rolling(n, min_periods=n).mean()
+
+
+def levels(entry: float, atr_value: float, side: str):
+    """(stop, target) for a BUY or SELL entered at `entry`."""
+    s = 1 if side == "BUY" else -1
+    if not atr_value or atr_value != atr_value:
+        return None, None
+    return entry - s * STOP_ATR * atr_value, entry + s * TARGET_ATR * atr_value
+
+
+def events(df: pd.DataFrame) -> list:
+    """Every change of direction in a daily OHLC frame: BUY (to long), SELL (to short), EXIT (to flat).
+
+    Entry is the close of the signal day; stop and target come from the ATR of that day.
+    """
+    if df is None or df.empty:
+        return []
+    d = directions(df["close"]).dropna()
+    a = atr(df)
+    out, prev = [], None
+    for t, x in d.items():
+        x = int(x)
+        if prev is not None and x != prev:
+            side = {1: "BUY", -1: "SELL", 0: "EXIT"}[x]
+            entry = float(df.at[t, "close"])
+            stop, target = levels(entry, float(a.get(t, np.nan)), side) if side != "EXIT" else (None, None)
+            out.append({"time": t, "side": side, "entry": entry, "stop": stop, "target": target})
+        prev = x
+    return out
+
+
+def levels_now(inst_id: str, side: str):
+    """(entry, stop, target) for a signal on a pair right now: last close and the latest ATR."""
+    got, _ = markets.ohlc([inst_id])
+    df = got.get(inst_id)
+    if df is None or df.empty:
+        return None, None, None
+    entry = float(df["close"].iloc[-1])
+    stop, target = levels(entry, float(atr(df).iloc[-1]), side)
+    return entry, stop, target

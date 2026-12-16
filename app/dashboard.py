@@ -18,6 +18,7 @@ APP = Path(__file__).resolve().parent
 ROOT = APP.parent
 sys.path.insert(0, str(APP))
 
+import alerts  # noqa: E402
 import charts  # noqa: E402
 import market_signal  # noqa: E402
 import markets  # noqa: E402
@@ -135,6 +136,12 @@ def ohlc(inst_id):
     return got.get(inst_id), err.get(inst_id)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def pair_signals(inst_id):
+    df, _ = ohlc(inst_id)
+    return market_signal.events(df) if df is not None else []
+
+
 def account():
     return PaperAccount(fractional=markets.is_market)
 
@@ -172,7 +179,34 @@ def chip(x, label=""):
     return f'<span class="chip {"up" if x >= 0 else "down"}">{label} {x:+.2%}</span>'
 
 
-tab_mk, tab_pf, tab_sig, tab_risk = st.tabs(["◆  Markets", "Portfolio", "Signals", "Risk"])
+# ---------------------------------------------------------------- alert poller: toasts + browser notifications
+
+def _notify_html(title, body):
+    return f"""<script>
+const N = (window.parent && window.parent.Notification) || window.Notification;
+if (N && N.permission === 'granted') {{ new N({json.dumps(title)}, {{ body: {json.dumps(body)} }}); }}
+</script>"""
+
+
+@st.fragment(run_every="30s")
+def alert_poller():
+    log = alerts.read_alerts()
+    seen = st.session_state.setdefault("alerts_seen", len(log))
+    new = [e for e in log[seen:] if e["event"] != "ERROR"]
+    st.session_state["alerts_seen"] = len(log)
+    if new:
+        for e in new[-5:]:
+            st.toast(f"**{e['event']}** {e['ticker']} · {e['signal']}", icon="◆")
+        body = "; ".join(f"{e['event']} {e['ticker']}" for e in new[:6]) + (" …" if len(new) > 6 else "")
+        st.iframe(_notify_html(f"Crystal Desk · {len(new)} new signal{'s' if len(new) > 1 else ''}", body), height=1)
+
+
+alert_poller()
+
+_today = __import__("datetime").date.today().isoformat()
+_n_today = sum(1 for e in alerts.read_alerts() if e["time"][:10] == _today and e["event"] != "ERROR")
+tab_mk, tab_sg, tab_pf, tab_al, tab_sig, tab_risk = st.tabs(
+    ["◆  Markets", "Signals", "Portfolio", f"Alerts{f'  ·  {_n_today}' if _n_today else ''}", "Market data", "Risk"])
 
 # ---------------------------------------------------------------- Markets: all pairs by category + TradingView chart
 
@@ -222,17 +256,19 @@ with tab_mk:
             unsafe_allow_html=True)
 
         tv = charts.tv_symbol(inst)
-        modes = (["TradingView", "Lightweight (desk data)"] if tv else ["Lightweight (desk data)"])
+        modes = (["Signals chart", "TradingView Advanced"] if tv else ["Signals chart"])
         mode = st.segmented_control("Chart", modes, default=modes[0], label_visibility="collapsed")
         with st.container(border=True):
-            if mode == "TradingView" and tv:
+            if mode == "TradingView Advanced" and tv:
                 st.iframe(charts.tradingview_widget(tv, height=540), height=548)
             else:
                 df, err = ohlc(inst.id)
                 if df is None or df.empty:
                     st.warning(f"No candles for {inst.label}: {err or 'unknown error'}")
                 else:
-                    st.iframe(charts.lightweight_chart(df, 540, inst.label), height=548)
+                    st.iframe(charts.lightweight_chart(df, 540, inst.label, pair_signals(inst.id)), height=548)
+                    st.caption("Trend signal markers with their dates. Arrows: ⏮ oldest, ◀ older, ▶ newer, ⏭ newest "
+                               "(or the keyboard arrows). The selected signal shows its entry, stop loss and target.")
 
         with st.container(border=True):
             acct = account()
@@ -256,6 +292,65 @@ with tab_mk:
                 d.markdown(f'<span class="muted">Position: <b>{held:g}</b> units'
                            f'{f" · ${held * last:,.0f}" if last else ""} · simulated fill at the last close</span>',
                            unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- Signals: every buy and sell signal with its levels
+
+with tab_sg:
+    f1, f2, f3 = st.columns([3, 1.2, 1.2])
+    cats = f1.multiselect("Categories", list(markets.CATEGORIES), default=list(markets.CATEGORIES)[:7])
+    days = f2.selectbox("Window", [1, 3, 7, 30, 90, 365], index=3, format_func=lambda d: f"last {d} day{'s' if d > 1 else ''}")
+    sides = f3.multiselect("Side", ["BUY", "SELL"], default=["BUY", "SELL"])
+    st.caption(f"Trend signals on daily candles. Entry is the close of the signal day; stop loss is "
+               f"{market_signal.STOP_ATR:g}× ATR({market_signal.ATR_DAYS}) away (the Turtle 2N stop) and the target "
+               f"{market_signal.TARGET_ATR:g}× ATR. Live rows were detected by the alert watcher at the time shown.")
+    rows = []
+    since = pd.Timestamp.today().normalize() - pd.Timedelta(days=days)
+    with st.spinner("Scanning the pairs…"):
+        for cat in cats:
+            for inst in markets.CATEGORIES[cat]:
+                evs = pair_signals(inst.id)
+                trade = [e for e in evs if e["side"] in ("BUY", "SELL")]
+                last_any = evs[-1] if evs else None
+                for e in trade:
+                    if e["time"] < since or e["side"] not in sides:
+                        continue
+                    active = e is trade[-1] and last_any is e
+                    rows.append({"Time": e["time"].strftime("%Y-%m-%d") + " (close)", "Pair": inst.label,
+                                 "Category": cat, "Signal": e["side"], "Entry": e["entry"],
+                                 "Target": e["target"], "Stop loss": e["stop"],
+                                 "Status": "active" if active else "closed", "Source": "chart", "_id": inst.id,
+                                 "_t": e["time"]})
+    for e in alerts.read_alerts():
+        if e.get("side") in sides and e["time"] >= since.isoformat() and (
+                not markets.is_market(e["ticker"]) or markets.BY_ID[e["ticker"]].category in cats):
+            rows.append({"Time": e["time"].replace("T", " "), "Pair": markets.BY_ID[e["ticker"]].label
+                         if markets.is_market(e["ticker"]) else e["ticker"], "Category": e["signal"],
+                         "Signal": e["side"], "Entry": e.get("entry"), "Target": e.get("target"),
+                         "Stop loss": e.get("stop"), "Status": "live", "Source": "alert", "_id": e["ticker"],
+                         "_t": pd.Timestamp(e["time"])})
+    if not rows:
+        st.info("No signals in this window.")
+    else:
+        sig_df = pd.DataFrame(rows).sort_values("_t", ascending=False).reset_index(drop=True)
+        c = st.columns(4)
+        c[0].metric("Signals", len(sig_df))
+        c[1].metric("Buy", int((sig_df["Signal"] == "BUY").sum()))
+        c[2].metric("Sell", int((sig_df["Signal"] == "SELL").sum()))
+        c[3].metric("Active", int(sig_df["Status"].isin(["active", "live"]).sum()))
+        show = sig_df.drop(columns=["_id", "_t"])
+        styled = (show.style
+                  .format({"Entry": fmt_px, "Target": fmt_px, "Stop loss": fmt_px})
+                  .map(lambda v: f"color: {C['up'] if v == 'BUY' else C['down']}; font-weight: 700", subset=["Signal"])
+                  .map(lambda v: f"color: {C['aqua']}" if v in ("active", "live") else f"color: {C['muted']}",
+                       subset=["Status"]))
+        ev = st.dataframe(styled, hide_index=True, width="stretch", height=620, on_select="rerun",
+                          selection_mode="single-row", key="sig_table")
+        picked = list(ev.selection.rows) if ev is not None else []
+        if picked and markets.is_market(sig_df.loc[picked[0], "_id"]):
+            pid = sig_df.loc[picked[0], "_id"]
+            if st.session_state.get("pair") != pid:
+                st.session_state["pair"] = pid
+                st.toast(f"{markets.BY_ID[pid].label} is now open on the Markets tab")
 
 # ---------------------------------------------------------------- Portfolio
 
@@ -374,7 +469,78 @@ with tab_pf:
             st.subheader("Trade log")
             st.dataframe(pd.DataFrame(acct.state["trades"]).iloc[::-1], width="stretch")
 
-# ---------------------------------------------------------------- Signals (the repo's data bots)
+# ---------------------------------------------------------------- Alerts
+
+with tab_al:
+    cfg = alerts.load_config()
+    options = [("strategy", s.slug, f"{s.name}  ·  {s.family}") for s in STRATEGIES if s.tradable]
+    options += [("markets", c, f"Trend  ·  {c}") for c in list(markets.CATEGORIES) + ["All markets"]]
+    by_pair = {(k, v): lbl for k, v, lbl in options}
+    left, right = st.columns([1.1, 2], gap="medium")
+    with left:
+        with st.container(border=True):
+            st.subheader("Watch")
+            st.caption("An alert fires when a watched signal opens, flips or exits a position.")
+            chosen = st.multiselect("Signals to watch", list(by_pair), default=[tuple(w) for w in cfg["watched"]
+                                    if tuple(w) in by_pair], format_func=lambda k: by_pair[k])
+            interval = st.select_slider("Check every", [5, 15, 30, 60, 120, 240, 720, 1440],
+                                        value=cfg["interval_minutes"] if cfg["interval_minutes"] in
+                                        [5, 15, 30, 60, 120, 240, 720, 1440] else 60,
+                                        format_func=lambda m: f"{m} min" if m < 60 else f"{m // 60} h")
+            desktop = st.toggle("Desktop notifications", cfg.get("desktop", True))
+            new_cfg = {"watched": [list(c) for c in chosen], "interval_minutes": interval, "desktop": desktop}
+            if new_cfg != cfg:
+                alerts.save_config(new_cfg)
+                st.toast("Alert settings saved")
+
+            pid = alerts.watcher_pid()
+            a, b = st.columns(2)
+            if pid:
+                a.success("Watcher running")
+                if b.button("Stop watcher", width="stretch"):
+                    alerts.stop_watcher()
+                    st.rerun()
+            else:
+                a.info("Watcher stopped")
+                if b.button("Start watcher", type="primary", width="stretch", disabled=not chosen):
+                    alerts.start_watcher()
+                    st.rerun()
+            st.caption("The watcher keeps checking in the background, even with this page closed, until you stop it.")
+            if st.button("Check now", width="stretch", disabled=not chosen):
+                with st.spinner("Checking the watched signals…"):
+                    ev = alerts.check([list(c) for c in chosen])
+                real = [e for e in ev if e["event"] != "ERROR"]
+                st.toast(f"{len(real)} new signal{'s' if len(real) != 1 else ''}")
+            stt = alerts.status()
+            if stt.get("last_check"):
+                st.caption(f"Last check {stt['last_check']}")
+
+        with st.container(border=True):
+            st.markdown("**Browser notifications**")
+            st.iframe(f"""
+<button onclick="const N=(window.parent&&window.parent.Notification)||window.Notification;
+  if(!N){{this.innerText='Not supported in this browser';return;}}
+  N.requestPermission().then(p=>{{this.innerText = p==='granted' ? 'Browser notifications on' : 'Blocked in browser settings';}});"
+  style="width:100%;height:40px;border:0;border-radius:10px;font:600 14px Inter,system-ui,sans-serif;cursor:pointer;
+  color:#04111f;background:linear-gradient(135deg,{C['aqua']},{C['amethyst']})">Enable browser notifications</button>
+<script>const N=(window.parent&&window.parent.Notification)||window.Notification;
+if(N&&N.permission==='granted'){{document.querySelector('button').innerText='Browser notifications on';}}</script>
+<style>html,body{{margin:0;background:transparent}}</style>""", height=44)
+            st.caption("Shown while this page is open in a tab.")
+
+    with right:
+        log = alerts.read_alerts()
+        if not log:
+            st.info("No alerts yet. The first check of a signal records where it stands; later checks alert on changes.")
+        else:
+            df = pd.DataFrame(log).iloc[::-1]
+            cols = [c for c in ["time", "event", "ticker", "signal", "weight", "price", "detail"] if c in df.columns]
+            colors = {"NEW LONG": C["up"], "FLIP LONG": C["up"], "NEW SHORT": C["down"], "FLIP SHORT": C["down"],
+                      "EXIT": C["amethyst"], "ERROR": C["muted"]}
+            st.dataframe(df[cols].style.map(lambda v: f"color: {colors.get(v, '')}; font-weight: 600", subset=["event"]),
+                         hide_index=True, width="stretch", height=640)
+
+# ---------------------------------------------------------------- Market data (the repo's data bots)
 
 with tab_sig:
     st.caption("The data bots read free public sources (FRED, Cboe, CFTC, FINRA, SEC, Yahoo Finance). They need no keys.")

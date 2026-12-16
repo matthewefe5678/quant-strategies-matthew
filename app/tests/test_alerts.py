@@ -1,0 +1,40 @@
+import pytest
+
+import alerts
+
+
+@pytest.fixture(autouse=True)
+def tmp_dirs(monkeypatch, tmp_path):
+    for name, val in {"DIR": tmp_path, "CONFIG": tmp_path / "config.json", "STATE": tmp_path / "s.json",
+                      "LOG": tmp_path / "a.jsonl", "PIDFILE": tmp_path / "w.pid"}.items():
+        monkeypatch.setattr(alerts, name, val)
+    monkeypatch.setattr(alerts, "desktop_notify", lambda *a: None)
+
+
+def test_diff_names_every_change():
+    old = {"A": 1, "B": -1, "C": 0, "D": 1}
+    new = {"A": 1, "B": 1, "C": -1, "E": 1}
+    got = {t: ev for t, ev, _, _ in alerts.diff(old, new)}
+    assert got == {"B": "FLIP LONG", "C": "NEW SHORT", "D": "EXIT", "E": "NEW LONG"}
+
+
+def test_first_check_records_then_alerts_on_change(monkeypatch):
+    signals = iter([
+        {"BTCUSDT": (1, 0.1, 40000.0), "ETHUSDT": (0, 0.0, 1300.0)},
+        {"BTCUSDT": (-1, -0.1, 39000.0), "ETHUSDT": (1, 0.05, 1350.0)},
+    ])
+    monkeypatch.setattr(alerts, "compute", lambda kind, key: next(signals))
+    w = [["markets", "Large caps"]]
+    assert alerts.check(w) == []
+    ev = alerts.check(w)
+    assert {(e["ticker"], e["event"]) for e in ev} == {("BTCUSDT", "FLIP SHORT"), ("ETHUSDT", "NEW LONG")}
+    assert len(alerts.read_alerts()) == 2
+    assert alerts.status()["last_count"] == 2
+
+
+def test_failed_signal_is_logged_as_error(monkeypatch):
+    def boom(kind, key):
+        raise RuntimeError("feed down")
+    monkeypatch.setattr(alerts, "compute", boom)
+    ev = alerts.check([["markets", "Meme"]])
+    assert ev[0]["event"] == "ERROR" and "feed down" in ev[0]["detail"]
