@@ -13,6 +13,8 @@ DEFAULTS = {
     "signals_window_days": 30,      # default window of the Signals tab
     "deriv_app_id": "1089",         # Deriv's public app id; use your own if you register one
     "auto_update": True,            # desktop app: install a newer release as soon as it is found
+    "sound_enabled": True,          # play the signal sound on a new BUY or SELL signal
+    "sound_seconds": 10,            # how long the signal sound plays, in seconds
 }
 
 

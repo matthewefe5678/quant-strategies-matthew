@@ -9,6 +9,7 @@ def tmp_dirs(monkeypatch, tmp_path):
                       "LOG": tmp_path / "a.jsonl", "PIDFILE": tmp_path / "w.pid"}.items():
         monkeypatch.setattr(alerts, name, val)
     monkeypatch.setattr(alerts, "desktop_notify", lambda *a: None)
+    monkeypatch.setattr(alerts, "play_signal_sound", lambda *a: None)
 
 
 def test_diff_names_every_change():
@@ -38,3 +39,29 @@ def test_failed_signal_is_logged_as_error(monkeypatch):
     monkeypatch.setattr(alerts, "compute", boom)
     ev = alerts.check([["markets", "Meme"]])
     assert ev[0]["event"] == "ERROR" and "feed down" in ev[0]["detail"]
+
+
+def test_sound_plays_only_on_buy_or_sell(monkeypatch):
+    played = []
+    monkeypatch.setattr(alerts, "play_signal_sound", lambda *a: played.append(1))
+    signals = iter([{"BTCUSDT": (1, 0.1, 40000.0)}, {"BTCUSDT": (0, 0.0, 39000.0)},
+                    {"BTCUSDT": (-1, -0.1, 38000.0)}])
+    monkeypatch.setattr(alerts, "compute", lambda kind, key: next(signals))
+    monkeypatch.setattr(alerts, "_levels", lambda *a: {})
+    w = [["markets", "Large caps"]]
+    alerts.check(w)                      # first look: nothing
+    alerts.check(w)                      # EXIT: no sound
+    assert played == []
+    alerts.check(w)                      # NEW SHORT: sound
+    assert played == [1]
+
+
+def test_sound_command_uses_the_set_duration(tmp_path):
+    f = tmp_path / "a.mp3"
+    assert alerts.sound_command(7, f, "Darwin") == ["afplay", "-t", "7", str(f)]
+    win = alerts.sound_command(7, f, "Windows")
+    assert win[0] == "powershell" and "MediaPlayer" in win[-1] and "CD_SECONDS" in win[-1]
+
+
+def test_sound_file_ships_with_the_app():
+    assert alerts.SOUND.exists() and alerts.SOUND.read_bytes()[:3] == b"ID3"

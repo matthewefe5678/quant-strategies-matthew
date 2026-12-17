@@ -174,6 +174,8 @@ def check(watched=None, notify=True):
     meta = _read(DIR / "status.json", {})
     meta.update({"last_check": now, "last_count": len(real)})
     _write(DIR / "status.json", meta)
+    if notify and any(e.get("side") in ("BUY", "SELL") and e["event"] != "EXIT" for e in real):
+        play_signal_sound()
     if notify and cfg.get("desktop", True) and real:
         desktop_notify(f"{len(real)} new signal{'s' if len(real) > 1 else ''}",
                        "; ".join(f"{e['event']} {e['ticker']}" for e in real[:6]) + (" …" if len(real) > 6 else ""))
@@ -204,6 +206,57 @@ def desktop_notify(title, body):
             subprocess.run(["notify-send", "--app-name=Crystal Desk", title, body], timeout=10, capture_output=True)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- signal sound (no extra packages)
+
+SOUND = APP / "static" / "sounds" / "alert.mp3"
+
+
+def _sound_settings():
+    try:
+        import settings
+    except ImportError:
+        sys.path.insert(0, str(APP))
+        import settings
+    cfg = settings.load()
+    return bool(cfg.get("sound_enabled", True)), max(1, min(45, int(cfg.get("sound_seconds", 10))))
+
+
+def sound_command(seconds, path=SOUND, system=None):
+    """The command that plays `path` for `seconds` on this computer, or None if it has no player."""
+    system = system or platform.system()
+    if system == "Windows":
+        ps = ("Add-Type -AssemblyName PresentationCore;"
+              "$p=New-Object System.Windows.Media.MediaPlayer;$p.Open([uri]$env:CD_SOUND);$p.Volume=1;"
+              "Start-Sleep -Milliseconds 400;$p.Play();Start-Sleep -Seconds $env:CD_SECONDS;$p.Stop();$p.Close()")
+        return ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps]
+    if system == "Darwin":
+        return ["afplay", "-t", str(seconds), str(path)]
+    if shutil.which("ffplay"):
+        return ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-t", str(seconds), str(path)]
+    if shutil.which("mpg123"):
+        return ["timeout", str(seconds), "mpg123", "-q", str(path)]
+    return None
+
+
+def play_signal_sound(seconds=None):
+    """Play the signal sound for the time set in Settings, in the background. Never raises."""
+    try:
+        enabled, default = _sound_settings()
+        if seconds is None:
+            if not enabled:
+                return False
+            seconds = default
+        cmd = sound_command(seconds)
+        if not cmd or not SOUND.exists():
+            return False
+        kw = {"creationflags": 0x08000000} if platform.system() == "Windows" else {"start_new_session": True}
+        subprocess.Popen(cmd, env=dict(os.environ, CD_SOUND=SOUND.as_uri(), CD_SECONDS=str(seconds)),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+        return True
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- background watcher

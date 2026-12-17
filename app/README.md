@@ -70,13 +70,16 @@ and execute a simulated rebalance. Signals:
 position, with its entry, stop loss and target. Alerts show in the tab, as pop-ups and as browser
 notifications while the app is open, and as desktop notifications from the background watcher, which keeps
 checking with the app closed until you stop it (`python app/alerts.py watch` does the same from a terminal).
+A new BUY or SELL signal also plays the signal sound (`app/static/sounds/alert.mp3`) for the time set in
+Settings, 10 seconds by default; exits stay silent.
 
 **Market data.** Runs the repo's 10 data bots (macro regime, VIX curve, CFTC positioning, short volume, crypto
 funding, options positioning, earnings, factor returns, 13F, insider buys). The two SEC bots need your name and
 email as the SEC user agent, which the SEC requires from every automated client.
 
 **Settings.** Chart refresh interval (10 minutes by default), default timeframe and chart, stop loss and target
-distances, the Signals tab's default window, the Deriv app id, automatic updates, and the risk limits, checked
+distances, the Signals tab's default window, the signal sound (on or off, and how many seconds it plays, with a
+test button), the Deriv app id, automatic updates, and the risk limits, checked
 on every simulated trade and rebalance:
 
 | limit | default |
