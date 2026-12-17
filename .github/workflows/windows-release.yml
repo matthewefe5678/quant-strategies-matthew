@@ -1,0 +1,80 @@
+# Builds the Crystal Desk Windows installer and publishes it as a GitHub release.
+#
+# To release an update: set the new version in app/version.py, commit and push. When the version has no
+# release yet, this builds the installer and publishes release vX.Y.Z (creating the tag).
+# Installed apps find the new release and update themselves (see app/updater.py).
+name: Windows release
+
+on:
+  push:
+    branches: [main, paper-trading-app]
+    paths: ["app/version.py", ".github/workflows/windows-release.yml", "desktop/**"]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path app/version.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME does not match app/version.py ($v)"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Bundle a relocatable Python 3.13 and the dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade uv
+          uv python install 3.13 --install-dir build/pyroot
+          $py = Get-ChildItem build/pyroot -Directory | Where-Object { Test-Path "$($_.FullName)/python.exe" } | Select-Object -First 1
+          New-Item -ItemType Directory -Force build/dist | Out-Null
+          Copy-Item -Recurse $py.FullName build/dist/python
+          # uv marks its Pythons as externally managed; this copy is private to the app, so allow pip in it
+          Get-ChildItem build/dist/python -Recurse -Filter EXTERNALLY-MANAGED | Remove-Item -Force
+          if (-not (Test-Path build/dist/python/pythonw.exe)) { throw "pythonw.exe missing from the bundled Python" }
+          build/dist/python/python.exe -m ensurepip --upgrade
+          build/dist/python/python.exe -m pip install --no-warn-script-location -r app/requirements.txt pywebview==6.2.1
+          build/dist/python/python.exe -c "import streamlit, pandas, webview; print('ok', streamlit.__version__)"
+
+      - name: Copy the app
+        shell: pwsh
+        run: |
+          foreach ($d in "app", "strategies", "bots", "desktop", ".streamlit") { Copy-Item -Recurse $d build/dist/$d }
+          Copy-Item LICENSE, README.md build/dist/
+          Remove-Item -Recurse -Force build/dist/app/tests, build/dist/app/data -ErrorAction SilentlyContinue
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DSourceDir=..\build\dist" desktop/installer.iss
+          $exe = "build/installer/CrystalDesk-Setup-${{ steps.ver.outputs.version }}.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  CrystalDesk-Setup-${{ steps.ver.outputs.version }}.exe" | Out-File -Encoding ascii "$exe.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrystalDesk-Setup-${{ steps.ver.outputs.version }}
+          path: build/installer/*
+
+      - name: Publish the release (once per version)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "release $tag already exists; nothing to publish"; exit 0 }
+          gh release create $tag build/installer/* --target $env:GITHUB_SHA --title "Crystal Desk $tag" --generate-notes
